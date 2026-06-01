@@ -1,245 +1,74 @@
-import 'dart:convert';
-import 'package:http/http.dart' as http;
 import '../models/models.dart';
 
-/// Fetches the HTML of a listing URL and extracts raw car data.
-/// Works for PakWheels, OLX.com.pk, and falls back to a generic scrape.
+/// Parses the URL to detect source and extracts basic info from the URL itself.
+/// We no longer attempt HTTP fetching — sites like PakWheels and OLX actively
+/// block requests from mobile apps (403, CAPTCHA, JS-only rendering).
+///
+/// Instead we hand the URL + any user-provided description directly to the AI,
+/// which is more reliable and produces better results anyway.
 class ScraperService {
-  static const _timeout = Duration(seconds: 15);
-
-  static final _headers = {
-    'User-Agent':
-        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
-    'Accept-Language': 'en-US,en;q=0.9',
-  };
 
   Future<RawListing> scrape(String url) async {
-    final uri = Uri.parse(url.trim());
+    final uri = Uri.tryParse(url.trim());
+    if (uri == null) throw ScraperException('Invalid URL');
+
     final source = _detectSource(uri);
 
-    try {
-      final response = await http
-          .get(uri, headers: _headers)
-          .timeout(_timeout);
+    // Extract what we can directly from the URL path — no HTTP request needed
+    final titleFromUrl = _titleFromUrl(uri, source);
 
-      if (response.statusCode != 200) {
-        throw ScraperException('HTTP ${response.statusCode}');
-      }
-
-      final html = response.body;
-
-      switch (source) {
-        case ListingSource.pakwheels:
-          return _parsePakWheels(html, url);
-        case ListingSource.olx:
-          return _parseOlx(html, url);
-        case ListingSource.facebook:
-          return _parseFacebook(html, url);
-        case ListingSource.manual:
-          return _parseGeneric(html, url);
-      }
-    } catch (e) {
-      if (e is ScraperException) rethrow;
-      throw ScraperException('Failed to fetch listing: $e');
-    }
+    return RawListing(
+      title: titleFromUrl,
+      price: null,
+      mileage: null,
+      year: _yearFromUrl(uri),
+      city: null,
+      transmission: null,
+      color: null,
+      description: null,
+      imageUrls: const [],
+      source: source,
+      originalUrl: url,
+    );
   }
 
   ListingSource _detectSource(Uri uri) {
     final host = uri.host.toLowerCase();
     if (host.contains('pakwheels')) return ListingSource.pakwheels;
-    if (host.contains('olx')) return ListingSource.olx;
+    if (host.contains('olx'))       return ListingSource.olx;
     if (host.contains('facebook') || host.contains('fb.com')) {
       return ListingSource.facebook;
     }
     return ListingSource.manual;
   }
 
-  // ── PakWheels ───────────────────────────────────────────────
-  RawListing _parsePakWheels(String html, String url) {
-    return RawListing(
-      title: _extract(html, [
-        RegExp(r'<h1[^>]*class="[^"]*car-name[^"]*"[^>]*>(.*?)</h1>', dotAll: true),
-        RegExp(r'"name"\s*:\s*"([^"]{10,80})"'),
-        RegExp(r'<title>(.*?)(?:\s*[-|].*)?</title>'),
-      ]),
-      price: _extract(html, [
-        RegExp(r'PKR\s*([\d,]+)'),
-        RegExp(r'"price"\s*:\s*"([^"]+)"'),
-        RegExp(r'price[^>]*>\s*Rs\.?\s*([\d,]+)'),
-      ]),
-      mileage: _extract(html, [
-        RegExp(r'(\d[\d,]+)\s*km', caseSensitive: false),
-        RegExp(r'Mileage[^>]*>\s*([\d,]+)'),
-      ]),
-      year: _extract(html, [
-        RegExp(r'"modelYear"\s*:\s*"?(\d{4})"?'),
-        RegExp(r'\b(20\d{2}|19\d{2})\b'),
-      ]),
-      city: _extract(html, [
-        RegExp(r'"addressLocality"\s*:\s*"([^"]+)"'),
-        RegExp(r'City\s*</[^>]+>\s*<[^>]+>\s*([A-Za-z\s]+)<'),
-      ]),
-      transmission: _extract(html, [
-        RegExp(r'Transmission[^>]*>\s*([^<]{3,20})<'),
-        RegExp(r'"transmission"\s*:\s*"([^"]+)"'),
-      ]),
-      color: _extract(html, [
-        RegExp(r'Colour?[^>]*>\s*([^<]{3,20})<', caseSensitive: false),
-      ]),
-      description: _extractLong(html, [
-        RegExp(r'<div[^>]*class="[^"]*description[^"]*"[^>]*>(.*?)</div>', dotAll: true),
-        RegExp(r'"description"\s*:\s*"([^"]{20,})"'),
-      ]),
-      imageUrls: _extractImages(html),
-      source: ListingSource.pakwheels,
-      originalUrl: url,
-    );
-  }
+  /// Turn a URL slug like "honda-city-aspire-1-5-i-vtec-2021" into readable text
+  String _titleFromUrl(Uri uri, ListingSource source) {
+    try {
+      final segments = uri.pathSegments
+          .where((s) => s.isNotEmpty && !RegExp(r'^\d{6,}$').hasMatch(s))
+          .toList();
 
-  // ── OLX ────────────────────────────────────────────────────
-  RawListing _parseOlx(String html, String url) {
-    return RawListing(
-      title: _extract(html, [
-        RegExp(r'<h1[^>]*>(.*?)</h1>', dotAll: true),
-        RegExp(r'"title"\s*:\s*"([^"]{5,100})"'),
-        RegExp(r'<title>(.*?)(?:\s*[-|].*)?</title>'),
-      ]),
-      price: _extract(html, [
-        RegExp(r'Rs\.?\s*([\d,]+)'),
-        RegExp(r'"price"\s*:\s*\{[^}]*"value"\s*:\s*"?([\d,]+)"?'),
-        RegExp(r'PKR\s*([\d,]+)'),
-      ]),
-      mileage: _extract(html, [
-        RegExp(r'(\d[\d,]+)\s*km', caseSensitive: false),
-        RegExp(r'Mileage[^:]*:\s*([\d,]+)'),
-      ]),
-      year: _extract(html, [
-        RegExp(r'\b(20\d{2}|19\d{2})\b'),
-        RegExp(r'"year"\s*:\s*"?(\d{4})"?'),
-      ]),
-      city: _extract(html, [
-        RegExp(r'"city"\s*:\s*\{[^}]*"name"\s*:\s*"([^"]+)"'),
-        RegExp(r'Location[^:]*:\s*([A-Za-z\s,]+)<'),
-      ]),
-      transmission: _extract(html, [
-        RegExp(r'Transmission[^:]*:\s*([^<\n]{3,20})'),
-      ]),
-      color: _extract(html, [
-        RegExp(r'Colour?[^:]*:\s*([^<\n]{3,20})', caseSensitive: false),
-      ]),
-      description: _extractLong(html, [
-        RegExp(r'"description"\s*:\s*"([^"]{20,})"'),
-      ]),
-      imageUrls: _extractImages(html),
-      source: ListingSource.olx,
-      originalUrl: url,
-    );
-  }
+      if (segments.isEmpty) return 'Car listing';
 
-  // ── Facebook Marketplace ────────────────────────────────────
-  RawListing _parseFacebook(String html, String url) {
-    // FB is heavily JS-rendered; extract what we can from SSR JSON blobs
-    return RawListing(
-      title: _extract(html, [
-        RegExp(r'"name"\s*:\s*"([^"]{5,100})"'),
-        RegExp(r'<title>(.*?)(?:\s*[-|].*)?</title>'),
-      ]),
-      price: _extract(html, [
-        RegExp(r'"amount"\s*:\s*"([\d,]+)"'),
-        RegExp(r'Rs\.?\s*([\d,]+)'),
-        RegExp(r'PKR\s*([\d,]+)'),
-      ]),
-      mileage: _extract(html, [
-        RegExp(r'(\d[\d,]+)\s*km', caseSensitive: false),
-      ]),
-      year: _extract(html, [RegExp(r'\b(20\d{2}|19\d{2})\b')]),
-      city: _extract(html, [
-        RegExp(r'"city"\s*:\s*"([^"]+)"'),
-        RegExp(r'"location_text"\s*:\s*"([^"]+)"'),
-      ]),
-      transmission: null,
-      color: null,
-      description: _extractLong(html, [
-        RegExp(r'"description"\s*:\s*"([^"]{20,})"'),
-      ]),
-      imageUrls: _extractImages(html),
-      source: ListingSource.facebook,
-      originalUrl: url,
-    );
-  }
-
-  // ── Generic fallback ────────────────────────────────────────
-  RawListing _parseGeneric(String html, String url) {
-    return RawListing(
-      title: _extract(html, [
-        RegExp(r'<h1[^>]*>(.*?)</h1>', dotAll: true),
-        RegExp(r'<title>(.*?)</title>'),
-      ]),
-      price: _extract(html, [
-        RegExp(r'(?:Rs\.?|PKR)\s*([\d,]+)'),
-        RegExp(r'([\d,]{5,})\s*(?:Rs|PKR|Rupees)', caseSensitive: false),
-      ]),
-      mileage: _extract(html, [
-        RegExp(r'(\d[\d,]+)\s*km', caseSensitive: false),
-      ]),
-      year: _extract(html, [RegExp(r'\b(20\d{2}|19\d{2})\b')]),
-      city: null,
-      transmission: null,
-      color: null,
-      description: null,
-      imageUrls: _extractImages(html),
-      source: ListingSource.manual,
-      originalUrl: url,
-    );
-  }
-
-  // ── Helpers ────────────────────────────────────────────────
-  String _extract(String html, List<RegExp> patterns) {
-    for (final re in patterns) {
-      final m = re.firstMatch(html);
-      if (m != null && m.groupCount >= 1) {
-        final raw = m.group(1) ?? '';
-        final cleaned = _cleanHtml(raw).trim();
-        if (cleaned.length >= 2) return cleaned;
-      }
+      // PakWheels: /used-cars/honda-city-2021/123456  → take index 1
+      // OLX:       /item/honda-city-iid-123            → take index 1
+      final slug = segments.length > 1 ? segments[1] : segments[0];
+      return slug
+          .replaceAll('-', ' ')
+          .replaceAll('_', ' ')
+          .split(' ')
+          .map((w) => w.isEmpty ? '' : '${w[0].toUpperCase()}${w.substring(1)}')
+          .join(' ')
+          .trim();
+    } catch (_) {
+      return 'Car listing';
     }
-    return 'Unknown';
   }
 
-  String? _extractLong(String html, List<RegExp> patterns) {
-    for (final re in patterns) {
-      final m = re.firstMatch(html);
-      if (m != null && m.groupCount >= 1) {
-        final raw = m.group(1) ?? '';
-        final cleaned = _cleanHtml(raw).trim();
-        if (cleaned.length >= 20) return cleaned.substring(0, cleaned.length.clamp(0, 600));
-      }
-    }
-    return null;
-  }
-
-  List<String> _extractImages(String html) {
-    final re = RegExp(r'https://[^"<>\s]+\.(?:jpg|jpeg|png|webp)(?:\?[^"<>\s]*)?',
-        caseSensitive: false);
-    return re
-        .allMatches(html)
-        .map((m) => m.group(0)!)
-        .where((u) => !u.contains('logo') && !u.contains('icon') && u.length < 300)
-        .take(8)
-        .toList();
-  }
-
-  String _cleanHtml(String raw) {
-    return raw
-        .replaceAll(RegExp(r'<[^>]+>'), ' ')
-        .replaceAll(RegExp(r'\\n|\\r|\\t'), ' ')
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .replaceAll('&amp;', '&')
-        .replaceAll('&lt;', '<')
-        .replaceAll('&gt;', '>')
-        .replaceAll('&nbsp;', ' ')
-        .replaceAll(RegExp(r'\\u[0-9a-fA-F]{4}'), '')
-        .trim();
+  String? _yearFromUrl(Uri uri) {
+    final match = RegExp(r'\b(20\d{2}|19\d{2})\b').firstMatch(uri.toString());
+    return match?.group(1);
   }
 }
 

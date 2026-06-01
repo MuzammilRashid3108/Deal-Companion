@@ -295,8 +295,10 @@ class ReportScreen extends ConsumerWidget {
   }
 
   String _formatLakhs(int pkr) {
-    final l = pkr / 100000;
-    return '${l.toStringAsFixed(1)}L';
+    if (pkr >= 10000000) {
+      return '${(pkr / 10000000).toStringAsFixed(2)} cr';
+    }
+    return '${(pkr / 100000).toStringAsFixed(1)}L';
   }
 
   String _formatPkrShort(int pkr) {

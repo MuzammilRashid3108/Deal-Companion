@@ -5,7 +5,7 @@ import '../models/models.dart';
 /// Persists analyses and user preferences to SharedPreferences.
 class StorageService {
   static const _savedAnalysesKey = 'saved_analyses';
-  static const _apiKeyKey = 'anthropic_api_key';
+  static const _apiKeyKey = 'groq_api_key';
   static const _cityKey = 'user_city';
   static const _budgetKey = 'user_budget';
   static const _totalSavedKey = 'total_saved_pkr';

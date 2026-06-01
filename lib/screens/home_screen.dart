@@ -219,14 +219,14 @@ class HomeScreen extends ConsumerWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Get your key at console.anthropic.com',
+            Text('Get your key at console.groq.com',
                 style: captionText),
             const SizedBox(height: 12),
             TextField(
               controller: controller,
               obscureText: true,
               style: GoogleFonts.dmMono(fontSize: 13, color: AppColors.white),
-              decoration: const InputDecoration(hintText: 'sk-ant-...'),
+              decoration: const InputDecoration(hintText: 'gsk_...'),
             ),
           ],
         ),

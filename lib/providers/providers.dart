@@ -1,6 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/models.dart';
-import '../services/anthropic_service.dart';
+import '../services/ai_service.dart';
 import '../services/scraper_service.dart';
 import '../services/storage_service.dart';
 
@@ -9,9 +9,9 @@ final storageServiceProvider = Provider<StorageService>((_) => StorageService())
 
 final scraperServiceProvider = Provider<ScraperService>((_) => ScraperService());
 
-final anthropicServiceProvider = Provider<AnthropicService>((ref) {
+final aiServiceProvider = Provider<AIService>((ref) {
   final key = ref.watch(apiKeyProvider);
-  return AnthropicService(apiKey: key ?? '');
+  return AIService(apiKey: key ?? '');
 });
 
 // ── API Key ───────────────────────────────────────────────────
@@ -20,12 +20,15 @@ final apiKeyProvider = StateNotifierProvider<ApiKeyNotifier, String?>(
 
 class ApiKeyNotifier extends StateNotifier<String?> {
   final StorageService _storage;
-  ApiKeyNotifier(this._storage) : super(null) {
+  static const _defaultKey = '';
+
+  ApiKeyNotifier(this._storage) : super(_defaultKey) {
     _load();
   }
 
   Future<void> _load() async {
-    state = await _storage.getApiKey();
+    final saved = await _storage.getApiKey();
+    state = (saved != null && saved.isNotEmpty) ? saved : _defaultKey;
   }
 
   Future<void> set(String key) async {
@@ -107,13 +110,13 @@ final analysisProvider =
     StateNotifierProvider<AnalysisNotifier, AnalysisState>(
         (ref) => AnalysisNotifier(
               ref.read(scraperServiceProvider),
-              ref.read(anthropicServiceProvider),
+              ref.read(aiServiceProvider),
               ref.read(storageServiceProvider),
             ));
 
 class AnalysisNotifier extends StateNotifier<AnalysisState> {
   final ScraperService _scraper;
-  final AnthropicService _ai;
+  final AIService _ai;
   final StorageService _storage;
 
   AnalysisNotifier(this._scraper, this._ai, this._storage)
@@ -123,7 +126,10 @@ class AnalysisNotifier extends StateNotifier<AnalysisState> {
     state = state.copyWith(urlInput: url);
   }
 
-  Future<void> startAnalysis(String url) async {
+  Future<void> startAnalysisFromUrl({
+    required String url,
+    String? extraDetails,
+  }) async {
     state = AnalysisState(
       step: AnalysisStep.scraping,
       urlInput: url,
@@ -131,42 +137,43 @@ class AnalysisNotifier extends StateNotifier<AnalysisState> {
     );
 
     try {
-      // Stage 1: Scrape
       _setStageProgress(0, 0.5);
-      final listing = await _scraper.scrape(url);
+      var listing = await _scraper.scrape(url);
+
+      // Merge any user-provided details into description
+      if (extraDetails != null && extraDetails.isNotEmpty) {
+        listing = RawListing(
+          title: listing.title,
+          price: listing.price,
+          mileage: listing.mileage,
+          year: listing.year,
+          city: listing.city,
+          transmission: listing.transmission,
+          color: listing.color,
+          description: extraDetails,
+          imageUrls: listing.imageUrls,
+          source: listing.source,
+          originalUrl: listing.originalUrl,
+        );
+      }
       _setStageProgress(0, 1.0, done: true);
 
       state = state.copyWith(rawListing: listing, step: AnalysisStep.analyzing);
-
-      // Stage 2: Risk detection (simulated progress during AI call)
       _setStageProgress(1, 0.3);
-
-      // Stage 3: Photo analysis
       _setStageProgress(2, 0.2);
-
-      // Stage 4: Ownership cost model
       _setStageProgress(3, 0.1);
 
-      // Run AI analysis
-      final result = await _ai.analyzelisting(listing);
-
-      // Mark all stages done
+      final result = await _ai.analyzeListing(listing);
       _setAllDone();
 
       state = state.copyWith(step: AnalysisStep.done, result: result);
-
-      // Persist
       await _storage.saveAnalysis(result);
 
-      // Track savings if below market
       if (result.listedPrice < result.marketLow) {
         await _storage.addSavings(result.marketLow - result.listedPrice);
       }
     } catch (e) {
-      state = state.copyWith(
-        step: AnalysisStep.error,
-        error: _friendlyError(e),
-      );
+      state = state.copyWith(step: AnalysisStep.error, error: _friendlyError(e));
     }
   }
 
@@ -193,7 +200,7 @@ class AnalysisNotifier extends StateNotifier<AnalysisState> {
       _setStageProgress(0, 1.0, done: true);
       _setStageProgress(1, 0.5);
 
-      final result = await _ai.analyzelisting(listing);
+      final result = await _ai.analyzeListing(listing);
       _setAllDone();
 
       state = state.copyWith(step: AnalysisStep.done, result: result);
@@ -237,15 +244,21 @@ class AnalysisNotifier extends StateNotifier<AnalysisState> {
   String _friendlyError(Object e) {
     final msg = e.toString();
     if (msg.contains('SocketException') || msg.contains('timeout')) {
-      return 'Network error. Check your connection and try again.';
+      return 'Network error. Check your internet connection and try again.';
     }
-    if (msg.contains('401') || msg.contains('api-key')) {
-      return 'Invalid API key. Please check your key in Settings.';
+    if (msg.contains('401') || msg.contains('api-key') || msg.contains('invalid_api_key')) {
+      return 'Invalid API key. Go to Profile and update your Groq key.';
     }
-    if (msg.contains('ScraperException')) {
-      return 'Could not read that listing. Try pasting the URL again or use manual entry.';
+    if (msg.contains('rate_limit') || msg.contains('429')) {
+      return 'Rate limit hit. Wait a few seconds and try again.';
     }
-    return 'Something went wrong. Please try again.';
+    if (msg.contains('ScraperException') || msg.contains('Invalid URL')) {
+      return 'Invalid URL. Make sure you copied the full link starting with https://';
+    }
+    if (msg.contains('Could not parse')) {
+      return 'AI returned unexpected data. Please try again.';
+    }
+    return 'Analysis failed: $msg';
   }
 }
 
@@ -290,11 +303,11 @@ class ChatState {
 
 final chatProvider =
     StateNotifierProvider<ChatNotifier, ChatState>((ref) => ChatNotifier(
-          ref.read(anthropicServiceProvider),
+          ref.read(aiServiceProvider),
         ));
 
 class ChatNotifier extends StateNotifier<ChatState> {
-  final AnthropicService _ai;
+  final AIService _ai;
   AnalysisResult? _context;
 
   ChatNotifier(this._ai) : super(const ChatState());

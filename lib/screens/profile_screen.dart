@@ -177,7 +177,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                       controller: _apiKeyCtrl,
                       obscureText: true,
                       style: GoogleFonts.dmMono(fontSize: 13, color: AppColors.white),
-                      decoration: const InputDecoration(hintText: 'New API key (sk-ant-...)'),
+                      decoration: const InputDecoration(hintText: 'New API key (gsk_...)'),
                     ),
                     const SizedBox(height: 10),
                     SecondaryButton(
@@ -193,7 +193,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                       },
                     ),
                     const SizedBox(height: 4),
-                    Text('Get your key at console.anthropic.com', style: captionText),
+                    Text('Get your key at console.groq.com', style: captionText),
                   ],
                 ),
               ),
